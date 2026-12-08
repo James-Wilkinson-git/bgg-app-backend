@@ -76,6 +76,7 @@ const WRAPPED_YEAR = 2026;
 let db, gamesCollection, gameIds2025, playsCollection, metaCollection;
 
 const SCRAPE_META_ID = "2026-games-scrape";
+const COMMUNITY_POPULAR_GAMES_META_ID = `community-popular-games-${WRAPPED_YEAR}`;
 
 const connectMongo = loggedAsync("connectMongo", async () => {
   await mongoClient.connect();
@@ -83,7 +84,13 @@ const connectMongo = loggedAsync("connectMongo", async () => {
   gamesCollection = db.collection("games");
   gameIds2025 = db.collection("2025games");
   playsCollection = db.collection("plays");
+  await playsCollection.createIndex({ year: 1 });
   metaCollection = db.collection("meta");
+  await metaCollection.updateOne(
+    { _id: COMMUNITY_POPULAR_GAMES_META_ID },
+    { $setOnInsert: { revision: 0 } },
+    { upsert: true },
+  );
 });
 
 try {
@@ -239,6 +246,7 @@ const getPlays = loggedAsync(
         // Remove existing plays for this user and year, then insert new ones
         await playsCollection.deleteMany({ username, year: WRAPPED_YEAR });
         await playsCollection.insertMany(playsWithUsername);
+        await invalidateCommunityPopularGames();
 
         // Extract unique game IDs from plays (before filtering)
         const gameIds = [
@@ -328,6 +336,8 @@ const getPlays = loggedAsync(
             await new Promise((resolve) => setTimeout(resolve, 5500));
           }
         }
+
+        await refreshCommunityPopularGames();
       }
 
       // Retrieve plays from database
@@ -701,85 +711,126 @@ const getUserStats = loggedAsync(
 app.get("/api/analytics/:username/stats", getUserStats);
 
 // Analytics: Get popular games across all users
+const buildCommunityPopularGames = async () => {
+  const popularGames = await playsCollection
+    .aggregate([
+      // Only include plays from the wrapped year.
+      { $match: { year: WRAPPED_YEAR } },
+      {
+        $group: {
+          // Combine each game's plays and count each username once.
+          _id: "$item.objectid",
+          gameName: { $first: "$item.name" },
+          playCount: { $sum: { $toInt: "$quantity" } },
+          uniquePlayers: { $addToSet: "$username" },
+        },
+      },
+      {
+        $project: {
+          gameName: 1,
+          playCount: 1,
+          // $size counts the distinct usernames collected above.
+          playerCount: { $size: "$uniquePlayers" },
+        },
+      },
+      {
+        $addFields: {
+          // Match the former client ranking: ln(1 + plays) * ln(1 + players).
+          // $ln is the natural logarithm; $max keeps negative totals at zero.
+          popularityScore: {
+            $multiply: [
+              {
+                $ln: {
+                  $add: [1, { $max: [0, "$playCount"] }],
+                },
+              },
+              { $ln: { $add: [1, "$playerCount"] } },
+            ],
+          },
+        },
+      },
+      // Break score ties by player count, then by play count.
+      {
+        $sort: {
+          popularityScore: -1,
+          playerCount: -1,
+          playCount: -1,
+        },
+      },
+      // The score is only used for sorting, so omit it from the API data.
+      { $project: { popularityScore: 0 } },
+      { $limit: 20 },
+    ])
+    .toArray();
+
+  const gameIds = popularGames.map((game) => parseInt(game._id));
+  const gameDetails = await gamesCollection
+    .find({ id: { $in: gameIds } }, { projection: { id: 1, thumbnail: 1 } })
+    .toArray();
+
+  const thumbnailMap = {};
+  gameDetails.forEach((game) => {
+    thumbnailMap[game.id] = game.thumbnail;
+  });
+
+  return popularGames.map((game) => {
+    const gameId = parseInt(game._id);
+    return {
+      ...game,
+      thumbnail: thumbnailMap[gameId] || null,
+    };
+  });
+};
+
+const getCommunityPopularGames = async () => {
+  const cache = await metaCollection.findOne(
+    {
+      _id: COMMUNITY_POPULAR_GAMES_META_ID,
+    },
+    { projection: { popularGames: 1 } },
+  );
+  return Array.isArray(cache?.popularGames) ? cache.popularGames : null;
+};
+
+const saveCommunityPopularGames = (popularGames, revision) =>
+  metaCollection.updateOne(
+    { _id: COMMUNITY_POPULAR_GAMES_META_ID, revision },
+    { $set: { popularGames, updatedAt: new Date() } },
+  );
+
+const refreshCommunityPopularGames = async () => {
+  const cacheState = await metaCollection.findOne(
+    { _id: COMMUNITY_POPULAR_GAMES_META_ID },
+    { projection: { revision: 1 } },
+  );
+  const revision = cacheState?.revision ?? 0;
+  const popularGames = await buildCommunityPopularGames();
+  const saveResult = await saveCommunityPopularGames(popularGames, revision);
+  const latestPopularGames =
+    saveResult.matchedCount === 0 ? await getCommunityPopularGames() : null;
+
+  // Avoid returning an older in-flight result if a newer insert won the race.
+  return latestPopularGames ?? popularGames;
+};
+
+const invalidateCommunityPopularGames = async () => {
+  // Bump the revision so an in-flight older aggregation cannot overwrite new data.
+  await metaCollection.updateOne(
+    { _id: COMMUNITY_POPULAR_GAMES_META_ID },
+    {
+      $inc: { revision: 1 },
+      $unset: { popularGames: "", updatedAt: "" },
+    },
+    { upsert: true },
+  );
+};
+
 const getPopularGames = loggedAsync("getPopularGames", async (req, res) => {
   try {
-    const { excludeBGA } = req.query;
-
-    const bgaLocations = [
-      "Board Game Arena",
-      "BoardGameArena",
-      "BGA",
-      "Boardgamearena",
-      "BoardgameArena - Online",
-      "BGA/Steam",
-      "Tabletop Simulator",
-      "Tabletopia",
-      "TTS",
-      "yucata.de",
-      "Yucata",
-      "Yucata.de",
-      "steam",
-      "online",
-      "iPhone",
-      "iOS",
-      "bga",
-      "Video game",
-      "Steam/Android",
-      "Steam",
-    ];
-
-    const matchCriteria = { year: WRAPPED_YEAR };
-    if (excludeBGA === "true") {
-      matchCriteria.location = { $nin: bgaLocations };
-    }
-
-    const popularGames = await playsCollection
-      .aggregate([
-        { $match: matchCriteria },
-        {
-          $group: {
-            _id: "$item.objectid",
-            gameName: { $first: "$item.name" },
-            playCount: { $sum: { $toInt: "$quantity" } },
-            uniquePlayers: { $addToSet: "$username" },
-          },
-        },
-        {
-          $project: {
-            gameName: 1,
-            playCount: 1,
-            playerCount: { $size: "$uniquePlayers" },
-          },
-        },
-        { $sort: { playerCount: -1, playCount: -1 } },
-        { $limit: 20 },
-      ])
-      .toArray();
-
-    // Fetch game details for thumbnails with projection
-    const gameIds = popularGames.map((g) => parseInt(g._id));
-
-    const gameDetails = await gamesCollection
-      .find({ id: { $in: gameIds } }, { projection: { id: 1, thumbnail: 1 } })
-      .toArray();
-
-    // Create a lookup map for faster merging
-    const thumbnailMap = {};
-    gameDetails.forEach((game) => {
-      thumbnailMap[game.id] = game.thumbnail;
-    });
-
-    // Merge details
-    const gamesWithThumbnails = popularGames.map((game) => {
-      const gameId = parseInt(game._id);
-      return {
-        ...game,
-        thumbnail: thumbnailMap[gameId] || null,
-      };
-    });
-
-    const result = { popularGames: gamesWithThumbnails };
-    res.json(result);
+    const popularGames =
+      (await getCommunityPopularGames()) ??
+      (await refreshCommunityPopularGames());
+    res.json({ popularGames });
   } catch (error) {
     res
       .status(500)

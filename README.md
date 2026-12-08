@@ -50,7 +50,7 @@ This is the data foundation for the stats and summary views in the wrapped app.
 
 ### GET /api/analytics/popular-games
 
-Computes community-level popularity metrics from the stored play dataset and returns the most played titles for comparative analysis.
+Returns the cached community ranking, calculated from all plays for the reporting year (including online plays). The backend refreshes the saved top 20 after new play records are inserted. A `plays.year` index supports the aggregation's year filter; the computed ranking itself cannot use a standard MongoDB index.
 
 This powers the community context in 2025 BG Wrapped.
 
