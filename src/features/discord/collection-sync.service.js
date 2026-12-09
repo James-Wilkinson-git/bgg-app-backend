@@ -32,6 +32,15 @@ function isQueuedXml(body) {
   );
 }
 
+function mergeGameRecords(existing, incoming) {
+  if (existing.gameName === `Game ${existing.gameId}`) {
+    existing.gameName = incoming.gameName;
+  }
+  for (const status of COLLECTION_STATUSES) {
+    existing.statuses[status] ||= incoming.statuses[status];
+  }
+}
+
 function normalizeCollectionXml(parsed) {
   const collection = parsed?.items;
   const totalItems = Number(collection?.$?.totalitems);
@@ -88,12 +97,7 @@ function normalizeCollectionXml(parsed) {
       continue;
     }
 
-    if (previous.gameName === `Game ${gameId}`) {
-      previous.gameName = gameName;
-    }
-    for (const status of COLLECTION_STATUSES) {
-      previous.statuses[status] ||= statuses[status];
-    }
+    mergeGameRecords(previous, { gameId, gameName, statuses });
   }
 
   return [...gamesById.values()];
@@ -107,7 +111,6 @@ export async function fetchBggCollection({
   onRequest,
 }) {
   const gamesById = new Map();
-  const filtersByGameId = new Map();
   // BGG combines multiple status filters, so fetch each status separately.
   for (const [statusIndex, status] of COLLECTION_STATUSES.entries()) {
     if (statusIndex > 0) await sleepImpl(1_000);
@@ -189,15 +192,11 @@ export async function fetchBggCollection({
     }
     for (const game of games) {
       const previous = gamesById.get(game.gameId);
-      if (previous && !equalStatuses(previous.statuses, game.statuses)) {
-        const previousFilter = filtersByGameId.get(game.gameId);
-        throw new CollectionSyncError(
-          `BGG statuses for game ${game.gameId} differ between the ${previousFilter} and ${status} collection filters.`,
-          `BoardGameGeek returned inconsistent statuses for game ID ${game.gameId} between the ${previousFilter} and ${status} filters. No snapshot was saved; try again.`,
-        );
+      if (previous) {
+        mergeGameRecords(previous, game);
+      } else {
+        gamesById.set(game.gameId, game);
       }
-      gamesById.set(game.gameId, game);
-      filtersByGameId.set(game.gameId, status);
     }
   }
   return [...gamesById.values()];

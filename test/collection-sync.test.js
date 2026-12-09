@@ -284,37 +284,45 @@ test("duplicate IDs with different names merge using the first available name", 
   assert.equal(db.snapshotsData[0].gameName, "Azul");
 });
 
-test("status changes between filters fail with both filters and game ID", async () => {
-  const owned = collectionXml([
-    { id: 42, name: "Azul", activeStatus: "own" },
-  ]);
-  const previouslyOwned = collectionXml([
-    { id: 42, name: "Azul", activeStatus: "prevowned" },
-  ]);
+test("statuses from separate filters merge and status changes are reported", async () => {
+  const statusesBySync = [
+    new Set(["own", "prevowned"]),
+    new Set(["own", "fortrade"]),
+  ];
+  let requestIndex = 0;
   const { service, db } = createServiceFixture([], async (url) => {
-    const body =
-      new URL(url).searchParams.get("own") === "1" ? owned : previouslyOwned;
+    const params = new URL(url).searchParams;
+    const status = statuses.find(
+      (candidate) =>
+        params.get(candidate === "fortrade" ? "trade" : candidate) === "1",
+    );
+    const syncIndex = Math.floor(requestIndex / statuses.length);
+    requestIndex += 1;
+    const games = statusesBySync[syncIndex].has(status)
+      ? [{ id: 42, name: "Azul", activeStatus: status }]
+      : [];
     return {
       status: 200,
       ok: true,
       headers: { get: () => null },
-      text: async () => body,
+      text: async () => collectionXml(games),
     };
   });
 
-  await assert.rejects(
-    service.sync(),
-    (error) =>
-      error instanceof CollectionSyncError &&
-      ["own", "prevowned", "42"].every((detail) =>
-        error.message.includes(detail),
-      ) &&
-      ["own", "prevowned", "42"].every((detail) =>
-        error.publicMessage.includes(detail),
-      ),
-  );
-  assert.equal(db.state.current.initialized, undefined);
-  assert.equal(db.snapshotsData.length, 0);
+  const baseline = await service.sync();
+  assert.equal(baseline.gameCount, 1);
+  assert.deepEqual(db.snapshotsData[0].statuses, {
+    own: true,
+    prevowned: true,
+    fortrade: false,
+    preordered: false,
+  });
+
+  const changes = await service.sync();
+  assert.equal(changes.gameCount, 1);
+  assert.equal(changes.statusChanged.length, 1);
+  assert.deepEqual(changes.statusChanged[0].from, ["owned", "previously owned"]);
+  assert.deepEqual(changes.statusChanged[0].to, ["owned", "for trade"]);
 });
 
 test("overlapping syncs for one username cannot write competing snapshots", async () => {
