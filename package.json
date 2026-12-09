@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "backfill-thumbnails": "node scripts/backfill-missing-thumbnails.js",
+    "register-discord-command": "node scripts/register-discord-command.js",
     "test": "node --test"
   },
   "keywords": [],

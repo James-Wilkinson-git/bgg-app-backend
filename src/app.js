@@ -2,6 +2,7 @@ import cors from "cors";
 import express from "express";
 import { registerAnalyticsRoutes } from "./features/analytics/analytics.routes.js";
 import { registerBggRoutes } from "./features/bgg/bgg.routes.js";
+import { registerDiscordRoutes } from "./features/discord/discord.routes.js";
 import { registerGamesRoutes } from "./features/games/games.routes.js";
 import { registerPlaysRoutes } from "./features/plays/plays.routes.js";
 import { createPopularGamesController } from "./features/popular-games/popular-games.controller.js";
@@ -48,6 +49,7 @@ export function createApp(collections) {
     }),
   );
 
+  registerDiscordRoutes(app, collections);
   app.use(express.json({ limit: "10mb" }));
 
   const routeDependencies = {

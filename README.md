@@ -60,6 +60,14 @@ Proxies the BGG collection endpoint through the backend so the client does not n
 
 This is the collection-fetch layer used by bgg-app.
 
+### POST /api/discord/interactions
+
+Handles Discord interactions for the private `/sync-collection` command. The
+endpoint verifies Discord's Ed25519 signature over the untouched request body,
+defers the interaction, fetches the configured BGG collection, and reports
+changes from the last successfully saved MongoDB snapshot. The first invocation
+stores a baseline. This is on-demand only; it does not poll or schedule work.
+
 ### GET /api/proxy-image
 
 Serves remote images through the server to avoid browser-side CORS failures and provide a stable asset path for the apps.
@@ -139,6 +147,51 @@ This project demonstrates production-minded backend patterns:
 ## Deployment
 
 The service is deployed on Render and uses environment variables for runtime configuration, including database connectivity and external API-related settings.
+
+### Configure `/sync-collection`
+
+The existing Render service must have `MONGODB_URI` and `BGG_API_KEY` set. Add
+these variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `BGG_COLLECTION_USERNAME` | BGG username whose collection is synced |
+| `DISCORD_PUBLIC_KEY` | Application public key from Discord Developer Portal |
+| `DISCORD_APPLICATION_ID` | Discord application ID; used to register the command |
+| `DISCORD_BOT_TOKEN` | Bot token used only by the command-registration script |
+
+In the Discord Developer Portal, create an application and add a bot. Copy its
+application ID, public key, and bot token into a local `.env` file (or provide
+them to the command registration script's environment). Set `BGG_COLLECTION_USERNAME`
+and use the existing `BGG_API_KEY` and `MONGODB_URI` values for local testing.
+Install the application in your Discord server with the `applications.commands`
+scope so the registered slash command is available.
+
+Register the global command from this project directory:
+
+```sh
+npm run register-discord-command
+```
+
+Global command changes can take time to appear. In the application's
+**General Information → Interactions Endpoint URL**, set:
+
+```text
+https://<your-render-service>.onrender.com/api/discord/interactions
+```
+
+Discord validates this URL with a signed PING. Deploy the backend first and
+provide `DISCORD_PUBLIC_KEY` in Render before saving the endpoint URL. Set
+`BGG_COLLECTION_USERNAME`, `BGG_API_KEY`, and `MONGODB_URI` in Render as well.
+Only `DISCORD_PUBLIC_KEY` and `BGG_COLLECTION_USERNAME` from the new variables
+are needed in Render; `DISCORD_APPLICATION_ID` and `DISCORD_BOT_TOKEN` are
+needed only where the registration script runs. The bot token is not needed by
+the running service. Invocations are acknowledged privately
+before the BGG request begins; snapshots are only published after a complete
+BGG response has been fetched and saved successfully.
+The sync fetches each collection status filter separately because BGG combines
+multiple status filters, then merges records by game ID before comparing the
+snapshot.
 
 ## Summary
 

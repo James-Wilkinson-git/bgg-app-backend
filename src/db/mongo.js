@@ -17,8 +17,14 @@ export async function connectMongo(mongoClient) {
   const gameIds2025 = db.collection("2025games");
   const playsCollection = db.collection("plays");
   const metaCollection = db.collection("meta");
+  const collectionSnapshotsCollection = db.collection("collectionSnapshots");
+  const collectionSyncStateCollection = db.collection("collectionSyncState");
 
   await playsCollection.createIndex({ year: 1 });
+  await collectionSnapshotsCollection.createIndex(
+    { username: 1, generation: 1, gameId: 1 },
+    { unique: true },
+  );
   await metaCollection.updateOne(
     { _id: COMMUNITY_POPULAR_GAMES_META_ID },
     { $setOnInsert: { revision: 0 } },
@@ -31,5 +37,7 @@ export async function connectMongo(mongoClient) {
     gameIds2025,
     playsCollection,
     metaCollection,
+    collectionSnapshotsCollection,
+    collectionSyncStateCollection,
   };
 }
