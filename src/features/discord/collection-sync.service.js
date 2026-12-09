@@ -5,10 +5,6 @@ const COLLECTION_STATUSES = [
   "own",
   "prevowned",
   "fortrade",
-  "want",
-  "wanttoplay",
-  "wanttobuy",
-  "wishlist",
   "preordered",
 ];
 
@@ -16,10 +12,6 @@ const STATUS_LABELS = {
   own: "owned",
   prevowned: "previously owned",
   fortrade: "for trade",
-  want: "want",
-  wanttoplay: "want to play",
-  wanttobuy: "want to buy",
-  wishlist: "wishlist",
   preordered: "preordered",
 };
 
@@ -40,7 +32,7 @@ function isQueuedXml(body) {
   );
 }
 
-function normalizeCollectionXml(parsed) {
+function normalizeCollectionXml(parsed, statusFilter) {
   const collection = parsed?.items;
   const totalItems = Number(collection?.$?.totalitems);
   const items = collection?.item ?? [];
@@ -58,7 +50,9 @@ function normalizeCollectionXml(parsed) {
     );
   }
 
-  const games = items.map((item) => {
+  const gamesById = new Map();
+  const conflictingGameIds = new Set();
+  for (const item of items) {
     const rawId = item?.$?.objectid;
     const gameId = Number(rawId);
     const rawStatus = item?.status?.[0]?.$;
@@ -89,15 +83,34 @@ function normalizeCollectionXml(parsed) {
           ? nameNode._
           : `Game ${gameId}`;
 
-    return { gameId, gameName, statuses };
-  });
-  if (new Set(games.map((game) => game.gameId)).size !== games.length) {
+    const previous = gamesById.get(gameId);
+    if (!previous) {
+      gamesById.set(gameId, { gameId, gameName, statuses });
+      continue;
+    }
+
+    if (
+      previous.gameName !== `Game ${gameId}` &&
+      gameName !== `Game ${gameId}` &&
+      previous.gameName !== gameName
+    ) {
+      conflictingGameIds.add(gameId);
+    }
+    if (previous.gameName === `Game ${gameId}`) {
+      previous.gameName = gameName;
+    }
+    for (const status of COLLECTION_STATUSES) {
+      previous.statuses[status] ||= statuses[status];
+    }
+  }
+
+  if (conflictingGameIds.size > 0) {
     throw new CollectionSyncError(
-      "BGG returned duplicate game IDs in the collection response.",
-      "BoardGameGeek returned duplicate game records. No snapshot was saved.",
+      `BGG ${statusFilter} collection response contains conflicting names for duplicate game IDs: ${[...conflictingGameIds].join(", ")}.`,
+      `BoardGameGeek returned conflicting duplicate game records for the ${statusFilter} filter (game IDs: ${[...conflictingGameIds].join(", ")}). No snapshot was saved.`,
     );
   }
-  return games;
+  return [...gamesById.values()];
 }
 
 export async function fetchBggCollection({
@@ -108,6 +121,7 @@ export async function fetchBggCollection({
   onRequest,
 }) {
   const gamesById = new Map();
+  const filtersByGameId = new Map();
   // BGG combines multiple status filters, so fetch each status separately.
   for (const [statusIndex, status] of COLLECTION_STATUSES.entries()) {
     if (statusIndex > 0) await sleepImpl(1_000);
@@ -178,7 +192,7 @@ export async function fetchBggCollection({
         );
       }
 
-      games = normalizeCollectionXml(parsed);
+      games = normalizeCollectionXml(parsed, status);
       break;
     }
 
@@ -190,12 +204,14 @@ export async function fetchBggCollection({
     for (const game of games) {
       const previous = gamesById.get(game.gameId);
       if (previous && !equalStatuses(previous.statuses, game.statuses)) {
+        const previousFilter = filtersByGameId.get(game.gameId);
         throw new CollectionSyncError(
-          `BGG status changed while collection filters were being fetched for game ${game.gameId}.`,
-          "Your BGG collection changed during the sync. No snapshot was saved; try again.",
+          `BGG statuses for game ${game.gameId} differ between the ${previousFilter} and ${status} collection filters.`,
+          `BoardGameGeek returned inconsistent statuses for game ID ${game.gameId} between the ${previousFilter} and ${status} filters. No snapshot was saved; try again.`,
         );
       }
       gamesById.set(game.gameId, game);
+      filtersByGameId.set(game.gameId, status);
     }
   }
   return [...gamesById.values()];

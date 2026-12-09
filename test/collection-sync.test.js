@@ -10,18 +10,25 @@ const statuses = [
   "own",
   "prevowned",
   "fortrade",
+  "preordered",
+];
+
+const xmlStatuses = [
+  ...statuses,
   "want",
   "wanttoplay",
   "wanttobuy",
   "wishlist",
-  "preordered",
 ];
 
 function collectionXml(games) {
   const items = games
-    .map(({ id, name, activeStatus }) => {
-      const status = statuses
-        .map((key) => `${key}="${key === activeStatus ? "1" : "0"}"`)
+    .map(({ id, name, activeStatus, statusOverrides = {} }) => {
+      const status = xmlStatuses
+        .map(
+          (key) =>
+            `${key}="${statusOverrides[key] ?? (key === activeStatus ? "1" : "0")}"`,
+        )
         .join(" ");
       return `<item objecttype="thing" objectid="${id}"><name type="primary">${name}</name><status ${status} /></item>`;
     })
@@ -145,7 +152,7 @@ test("sync saves a baseline, then reports added games and status changes", async
     },
     {
       body: collectionXml([
-        { id: 1, name: "Azul", activeStatus: "wishlist" },
+        { id: 1, name: "Azul", activeStatus: "preordered" },
         { id: 2, name: "Cascadia", activeStatus: "own" },
       ]),
     },
@@ -161,7 +168,7 @@ test("sync saves a baseline, then reports added games and status changes", async
   assert.deepEqual(changes.added.map((game) => game.gameName), ["Cascadia"]);
   assert.equal(changes.statusChanged.length, 1);
   assert.deepEqual(changes.statusChanged[0].from, ["owned"]);
-  assert.deepEqual(changes.statusChanged[0].to, ["wishlist"]);
+  assert.deepEqual(changes.statusChanged[0].to, ["preordered"]);
   assert.equal(db.snapshotsData.length, 2);
 
   assert.equal(requestedUrls.length, statuses.length * 2);
@@ -178,6 +185,9 @@ test("sync saves a baseline, then reports added games and status changes", async
       if (otherFilter !== filter) {
         assert.equal(params.has(otherFilter), false);
       }
+    }
+    for (const ignoredStatus of ["want", "wanttoplay", "wanttobuy", "wishlist"]) {
+      assert.equal(params.has(ignoredStatus), false);
     }
   }
 });
@@ -226,7 +236,55 @@ test("incomplete BGG collection response is not accepted as a snapshot", async (
     { body: '<items totalitems="2"><item objectid="1"/></items>' },
   ]);
   await assert.rejects(service.sync(), /incomplete or invalid collection response/);
-  assert.equal(db.state.current, null);
+  assert.equal(db.state.current.initialized, undefined);
+  assert.equal(db.state.current.syncOwner, undefined);
+  assert.equal(db.snapshotsData.length, 0);
+});
+
+test("duplicate game records merge status flags into one snapshot game", async () => {
+  const duplicateRecords = collectionXml([
+    {
+      id: 1,
+      name: "Azul",
+      activeStatus: "own",
+      statusOverrides: { wishlist: "1" },
+    },
+    {
+      id: 1,
+      name: "Azul",
+      activeStatus: "preordered",
+      statusOverrides: { wishlist: "1" },
+    },
+  ]);
+  const { service, db } = createServiceFixture([{ body: duplicateRecords }]);
+
+  const result = await service.sync();
+
+  assert.equal(result.gameCount, 1);
+  assert.equal(db.snapshotsData.length, 1);
+  assert.deepEqual(db.snapshotsData[0].statuses, {
+    own: true,
+    prevowned: false,
+    fortrade: false,
+    preordered: true,
+  });
+});
+
+test("conflicting duplicate game names report the filter and game ID", async () => {
+  const conflictingRecords = collectionXml([
+    { id: 42, name: "Azul", activeStatus: "own" },
+    { id: 42, name: "Different title", activeStatus: "own" },
+  ]);
+  const { service, db } = createServiceFixture([{ body: conflictingRecords }]);
+
+  await assert.rejects(
+    service.sync(),
+    (error) =>
+      error instanceof CollectionSyncError &&
+      /own.*42/.test(error.message) &&
+      /own.*42/.test(error.publicMessage),
+  );
+  assert.equal(db.state.current.syncOwner, undefined);
   assert.equal(db.snapshotsData.length, 0);
 });
 
