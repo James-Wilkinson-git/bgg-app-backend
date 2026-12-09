@@ -103,6 +103,17 @@ The backend establishes a clean separation of concerns:
 
 This makes the apps more resilient, easier to reason about, and less coupled to external provider behavior.
 
+## Source layout
+
+- `src/server.js` loads environment configuration, connects to MongoDB, starts the HTTP server, and handles shutdown.
+- `src/app.js` creates the Express app and mounts feature routes without opening database connections or listening on a port.
+- `src/db/` owns MongoDB client setup and collection initialization.
+- `src/features/` groups routes and controllers by domain: plays, analytics, popular games, BGG proxies, and games. The popular-games ranking/cache workflow is in its service module, separate from HTTP handling.
+- `src/config/` contains shared runtime constants; `src/utils/` contains small shared helpers.
+- `scripts/` contains standalone operational and data-maintenance commands.
+
+Run the test suite with `npm test`.
+
 ## Operational characteristics
 
 This project demonstrates production-minded backend patterns:

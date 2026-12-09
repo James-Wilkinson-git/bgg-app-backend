@@ -8,9 +8,9 @@
     "node": ">=26.12.1"
   },
   "scripts": {
-    "start": "node index.js",
+    "start": "node src/server.js",
     "backfill-thumbnails": "node scripts/backfill-missing-thumbnails.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
