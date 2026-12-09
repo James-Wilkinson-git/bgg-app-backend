@@ -537,36 +537,52 @@ const getMostPlayed = loggedAsync(
         .slice(0, 10)
         .map(([publisher, count]) => ({ publisher, count }));
 
-      // Calculate most popular designers (using all designers) (weighted by play count across ALL games)
-      const designersCount = {};
-      Object.values(allGameDetailsMap).forEach((game) => {
-        // Count all designers
-        game.designer?.forEach((designer) => {
-          if (designer && designer !== "(Uncredited)") {
-            designersCount[designer] =
-              (designersCount[designer] || 0) + game.playCount;
-          }
+      const getCreditCounts = (field) => {
+        const counts = {};
+        Object.values(allGameDetailsMap).forEach((game) => {
+          const credits = new Set(
+            (game[field] || []).filter(
+              (credit) => credit && credit !== "(Uncredited)",
+            ),
+          );
+          credits.forEach((credit) => {
+            const count = counts[credit] || { plays: 0, games: 0 };
+            count.plays += game.playCount;
+            count.games += 1;
+            counts[credit] = count;
+          });
         });
-      });
-      const topDesigners = Object.entries(designersCount)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 10)
-        .map(([designer, count]) => ({ designer, count }));
+        return counts;
+      };
 
-      // Calculate most popular artists (using all artists) (weighted by play count across ALL games)
-      const artistsCount = {};
-      Object.values(allGameDetailsMap).forEach((game) => {
-        // Count all artists
-        game.artist?.forEach((artist) => {
-          if (artist && artist !== "(Uncredited)") {
-            artistsCount[artist] = (artistsCount[artist] || 0) + game.playCount;
-          }
-        });
-      });
-      const topArtists = Object.entries(artistsCount)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 10)
-        .map(([artist, count]) => ({ artist, count }));
+      const rankCredits = (counts, nameKey) => {
+        const values = Object.values(counts);
+        const maxPlays = Math.max(1, ...values.map((count) => count.plays));
+        const maxGames = Math.max(1, ...values.map((count) => count.games));
+        const combinedScore = (count) =>
+          0.5 * (count.plays / maxPlays) +
+          0.5 * (count.games / maxGames);
+
+        return Object.entries(counts)
+          .sort(
+            (a, b) =>
+              combinedScore(b[1]) - combinedScore(a[1]) ||
+              b[1].games - a[1].games ||
+              b[1].plays - a[1].plays,
+          )
+          .slice(0, 10)
+          .map(([name, count]) => ({
+            [nameKey]: name,
+            count: count.plays,
+            gameCount: count.games,
+          }));
+      };
+
+      const designerCounts = getCreditCounts("designer");
+      const topDesigners = rankCredits(designerCounts, "designer");
+
+      const artistCounts = getCreditCounts("artist");
+      const topArtists = rankCredits(artistCounts, "artist");
 
       const result = {
         username,

@@ -40,7 +40,7 @@ This feeds the wrapped analytics experience in 2025 BG Wrapped.
 
 Aggregates a user’s play history into most-played titles and associated metadata, including categories, mechanics, designers, publishers, and artists.
 
-This powers the ranking and summary cards in 2025 BG Wrapped.
+Designer and artist rankings use an equal-weight score from each contributor’s normalized distinct-game count and normalized play count. The response includes both counts for display. This powers the ranking and summary cards in 2025 BG Wrapped.
 
 ### GET /api/analytics/:username/stats
 
