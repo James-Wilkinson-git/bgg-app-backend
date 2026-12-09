@@ -332,6 +332,35 @@ test("statuses from separate filters merge and status changes are reported", asy
   assert.deepEqual(changes.statusChanged[0].to, ["owned", "for trade"]);
 });
 
+test("transition from owned to previously owned is reported as removed", async () => {
+  const statusesBySync = [new Set(["own"]), new Set(["prevowned"])];
+  let requestIndex = 0;
+  const { service } = createServiceFixture([], async (url) => {
+    const params = new URL(url).searchParams;
+    const status = statuses.find(
+      (candidate) =>
+        params.get(candidate === "fortrade" ? "trade" : candidate) === "1",
+    );
+    const syncIndex = Math.floor(requestIndex / statuses.length);
+    requestIndex += 1;
+    const games = statusesBySync[syncIndex].has(status)
+      ? [{ id: 42, name: "Azul", activeStatus: status }]
+      : [];
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      text: async () => collectionXml(games),
+    };
+  });
+
+  await service.sync();
+  const changes = await service.sync();
+
+  assert.deepEqual(changes.removed.map((game) => game.gameName), ["Azul"]);
+  assert.deepEqual(changes.statusChanged, []);
+});
+
 test("overlapping syncs for one username cannot write competing snapshots", async () => {
   let markFetchStarted;
   let completeFetch;

@@ -56,15 +56,22 @@ export function buildSyncMessage(result) {
   }
 
   const { added, removed, statusChanged } = result;
+  const nowForSale = statusChanged.filter(
+    (game) => !game.from.includes("for trade") && game.to.includes("for trade"),
+  );
+  const otherStatusChanges = statusChanged.filter(
+    (game) => !nowForSale.includes(game),
+  );
   const lines = [
     `Collection sync for ${result.username}: ${added.length} added, ${removed.length} removed, ${statusChanged.length} status changes.`,
   ];
   const detailGroups = [
     ["Added", added.map((game) => cleanName(game.gameName))],
     ["Removed", removed.map((game) => cleanName(game.gameName))],
+    ["Now for sale", nowForSale.map((game) => cleanName(game.gameName))],
     [
       "Status changes",
-      statusChanged.map(
+      otherStatusChanges.map(
         (game) =>
           `${cleanName(game.gameName)} (${game.from.join(", ") || "none"} => ${game.to.join(", ") || "none"})`,
       ),

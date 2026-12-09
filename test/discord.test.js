@@ -150,3 +150,23 @@ test("sync summaries stay within Discord's message limit", () => {
   assert.ok(message.length <= 2000);
   assert.match(message, /more\./);
 });
+
+test("new for-trade status is labeled as now for sale", () => {
+  const message = buildSyncMessage({
+    username: "james",
+    baseline: false,
+    gameCount: 1,
+    added: [],
+    removed: [],
+    statusChanged: [
+      {
+        gameName: "American Dictator",
+        from: ["owned"],
+        to: ["owned", "for trade"],
+      },
+    ],
+  });
+
+  assert.match(message, /Now for sale: American Dictator/);
+  assert.doesNotMatch(message, /Status changes: American Dictator/);
+});

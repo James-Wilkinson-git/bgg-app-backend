@@ -350,14 +350,25 @@ export function createCollectionSyncService({
           : games.filter((game) => !previousById.has(String(game.gameId)));
         const removed = baseline
           ? []
-          : previousGames.filter(
-              (game) => !currentById.has(String(game.gameId)),
-            );
+          : previousGames.filter((previous) => {
+              const current = currentById.get(String(previous.gameId));
+              return (
+                !current ||
+                (previous.statuses.own &&
+                  current.statuses.prevowned &&
+                  !current.statuses.own)
+              );
+            });
+        const removedIds = new Set(
+          removed.map((game) => String(game.gameId)),
+        );
         const statusChanged = baseline
           ? []
           : games.flatMap((game) => {
               const previous = previousById.get(String(game.gameId));
-              return previous && !equalStatuses(previous.statuses, game.statuses)
+              return previous &&
+                !removedIds.has(String(game.gameId)) &&
+                !equalStatuses(previous.statuses, game.statuses)
                 ? [
                     {
                       gameId: game.gameId,
