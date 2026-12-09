@@ -286,7 +286,7 @@ test("duplicate IDs with different names merge using the first available name", 
 
 test("statuses from separate filters merge and status changes are reported", async () => {
   const statusesBySync = [
-    new Set(["own", "prevowned"]),
+    new Set(["own", "preordered"]),
     new Set(["own", "fortrade"]),
   ];
   let requestIndex = 0;
@@ -299,7 +299,14 @@ test("statuses from separate filters merge and status changes are reported", asy
     const syncIndex = Math.floor(requestIndex / statuses.length);
     requestIndex += 1;
     const games = statusesBySync[syncIndex].has(status)
-      ? [{ id: 42, name: "Azul", activeStatus: status }]
+      ? [
+          {
+            id: 42,
+            name: "Azul",
+            activeStatus: "own",
+            statusOverrides: { [status]: "0" },
+          },
+        ]
       : [];
     return {
       status: 200,
@@ -313,15 +320,15 @@ test("statuses from separate filters merge and status changes are reported", asy
   assert.equal(baseline.gameCount, 1);
   assert.deepEqual(db.snapshotsData[0].statuses, {
     own: true,
-    prevowned: true,
+    prevowned: false,
     fortrade: false,
-    preordered: false,
+    preordered: true,
   });
 
   const changes = await service.sync();
   assert.equal(changes.gameCount, 1);
   assert.equal(changes.statusChanged.length, 1);
-  assert.deepEqual(changes.statusChanged[0].from, ["owned", "previously owned"]);
+  assert.deepEqual(changes.statusChanged[0].from, ["owned", "preordered"]);
   assert.deepEqual(changes.statusChanged[0].to, ["owned", "for trade"]);
 });
 

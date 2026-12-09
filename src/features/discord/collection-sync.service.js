@@ -182,6 +182,9 @@ export async function fetchBggCollection({
       }
 
       games = normalizeCollectionXml(parsed);
+      for (const game of games) {
+        game.statuses[status] = true;
+      }
       break;
     }
 

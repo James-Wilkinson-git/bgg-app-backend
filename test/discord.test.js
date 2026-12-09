@@ -19,7 +19,7 @@ function signBody(body, timestamp = String(Math.floor(Date.now() / 1000))) {
   };
 }
 
-test("Discord controller returns a private defer and disables mentions in result edits", async () => {
+test("Discord controller returns a public defer and disables mentions in result edits", async () => {
   const body = Buffer.from(
     JSON.stringify({
       type: 2,
@@ -78,7 +78,7 @@ test("Discord controller returns a private defer and disables mentions in result
     response,
   );
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.body, { type: 5, data: { flags: 64 } });
+  assert.deepEqual(response.body, { type: 5 });
   assert.deepEqual(updatedPayload.allowed_mentions, { parse: [] });
   assert.match(updatedPayload.content, /initial snapshot/);
   assert.ok(updatedPayload.content.length <= 2000);

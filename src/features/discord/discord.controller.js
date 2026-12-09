@@ -162,7 +162,7 @@ export function createDiscordController({
         });
       }
 
-      res.status(200).json({ type: 5, data: { flags: 64 } });
+      res.status(200).json({ type: 5 });
       let result;
       try {
         result = await collectionSyncService.sync();
