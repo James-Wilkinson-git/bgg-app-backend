@@ -270,21 +270,50 @@ test("duplicate game records merge status flags into one snapshot game", async (
   });
 });
 
-test("conflicting duplicate game names report the filter and game ID", async () => {
-  const conflictingRecords = collectionXml([
+test("duplicate IDs with different names merge using the first available name", async () => {
+  const duplicateRecords = collectionXml([
     { id: 42, name: "Azul", activeStatus: "own" },
     { id: 42, name: "Different title", activeStatus: "own" },
   ]);
-  const { service, db } = createServiceFixture([{ body: conflictingRecords }]);
+  const { service, db } = createServiceFixture([{ body: duplicateRecords }]);
+
+  const result = await service.sync();
+
+  assert.equal(result.gameCount, 1);
+  assert.equal(db.snapshotsData.length, 1);
+  assert.equal(db.snapshotsData[0].gameName, "Azul");
+});
+
+test("status changes between filters fail with both filters and game ID", async () => {
+  const owned = collectionXml([
+    { id: 42, name: "Azul", activeStatus: "own" },
+  ]);
+  const previouslyOwned = collectionXml([
+    { id: 42, name: "Azul", activeStatus: "prevowned" },
+  ]);
+  const { service, db } = createServiceFixture([], async (url) => {
+    const body =
+      new URL(url).searchParams.get("own") === "1" ? owned : previouslyOwned;
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      text: async () => body,
+    };
+  });
 
   await assert.rejects(
     service.sync(),
     (error) =>
       error instanceof CollectionSyncError &&
-      /own.*42/.test(error.message) &&
-      /own.*42/.test(error.publicMessage),
+      ["own", "prevowned", "42"].every((detail) =>
+        error.message.includes(detail),
+      ) &&
+      ["own", "prevowned", "42"].every((detail) =>
+        error.publicMessage.includes(detail),
+      ),
   );
-  assert.equal(db.state.current.syncOwner, undefined);
+  assert.equal(db.state.current.initialized, undefined);
   assert.equal(db.snapshotsData.length, 0);
 });
 
