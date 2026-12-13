@@ -2,24 +2,57 @@ import { parseStringPromise } from "xml2js";
 import { MongoClient } from "mongodb";
 import dotenv from "dotenv";
 import axios from "axios";
-import puppeteer from "puppeteer-extra";
-import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import puppeteer from "puppeteer";
 
-puppeteer.use(StealthPlugin());
+const SCRAPE_YEAR = 2027;
+const SCRAPE_META_ID = `${SCRAPE_YEAR}-games-scrape`;
+const CHROME_DEBUG_URL =
+  process.env.PUPPETEER_CDP_URL || "http://127.0.0.1:9222";
+
+async function waitForChromeDebugEndpoint(url, chromeProcess) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (chromeProcess.exitCode !== null) {
+      throw new Error(
+        `Chrome exited before its debugging endpoint became available (exit code ${chromeProcess.exitCode}).`
+      );
+    }
+
+    try {
+      const { data } = await axios.get(`${url}/json/version`, {
+        timeout: 500,
+      });
+      if (data.webSocketDebuggerUrl) {
+        return;
+      }
+      throw new Error("Chrome debugging endpoint returned an invalid response.");
+    } catch (error) {
+      if (error.code !== "ECONNREFUSED" && error.code !== "ECONNABORTED") {
+        throw error;
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  throw new Error(`Chrome debugging endpoint did not become ready at ${url}.`);
+}
 
 // Load environment variables from .env file
 dotenv.config();
 
-/** BGG wraps the public site in Cloudflare; plain HTTP (axios) gets a 403 challenge. Use a real browser for advanced search only. */
-const CHROME_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/** BGG may require a human verification before advanced search. */
 
 /**
- * Advanced search form (year 2026 + searchuser), same as geeksearch.php in the browser.
+ * Advanced search form (year 2027 + searchuser), same as geeksearch.php in the browser.
  * Page 1: POST-style GET on geeksearch.php; later pages use the paginated search path with the same filters.
  */
 const ADV_SEARCH_PARAMS =
-  "advsearch=1&objecttype=boardgame&q=&include%5Bdesignerid%5D=&geekitemname=&geekitemname=&include%5Bpublisherid%5D=&range%5Byearpublished%5D%5Bmin%5D=2026&range%5Byearpublished%5D%5Bmax%5D=2026&range%5Bminage%5D%5Bmax%5D=&floatrange%5Bavgrating%5D%5Bmin%5D=&floatrange%5Bavgrating%5D%5Bmax%5D=&range%5Bnumvoters%5D%5Bmin%5D=&floatrange%5Bavgweight%5D%5Bmin%5D=&floatrange%5Bavgweight%5D%5Bmax%5D=&range%5Bnumweights%5D%5Bmin%5D=&colfiltertype=&searchuser=&nosubtypes%5B%5D=boardgameexpansion&range%5Bminplayers%5D%5Bmax%5D=&range%5Bmaxplayers%5D%5Bmin%5D=&playerrangetype=normal&range%5Bleastplaytime%5D%5Bmin%5D=&range%5Bplaytime%5D%5Bmax%5D=&B1=Submit";
+  `advsearch=1&objecttype=boardgame&q=&include%5Bdesignerid%5D=&geekitemname=&geekitemname=&include%5Bpublisherid%5D=&range%5Byearpublished%5D%5Bmin%5D=${SCRAPE_YEAR}&range%5Byearpublished%5D%5Bmax%5D=${SCRAPE_YEAR}&range%5Bminage%5D%5Bmax%5D=&floatrange%5Bavgrating%5D%5Bmin%5D=&floatrange%5Bavgrating%5D%5Bmax%5D=&range%5Bnumvoters%5D%5Bmin%5D=&floatrange%5Bavgweight%5D%5Bmin%5D=&floatrange%5Bavgweight%5D%5Bmax%5D=&range%5Bnumweights%5D%5Bmin%5D=&colfiltertype=&searchuser=&nosubtypes%5B%5D=boardgameexpansion&range%5Bminplayers%5D%5Bmax%5D=&range%5Bmaxplayers%5D%5Bmin%5D=&playerrangetype=normal&range%5Bleastplaytime%5D%5Bmin%5D=&range%5Bplaytime%5D%5Bmax%5D=&B1=Submit`;
 
 const advancedSearchUrl = (pageNum) =>
   pageNum === 1
@@ -27,38 +60,42 @@ const advancedSearchUrl = (pageNum) =>
     : `https://boardgamegeek.com/search/boardgame/page/${pageNum}?${ADV_SEARCH_PARAMS}`;
 
 /**
- * One tab: load BGG first so Cloudflare / cookies apply, then navigate to search (document loads pass checks more often than in-page fetch).
+ * Open BGG in the dedicated Chrome profile used by this scraper.
  *
  * @param {import('puppeteer').Browser} browser
  */
 async function createBggSearchSession(browser) {
   const page = await browser.newPage();
-  await page.setUserAgent(CHROME_UA);
-  await page.setViewport({ width: 1366, height: 900 });
   console.log("Loading boardgamegeek.com (session / Cloudflare)...");
   await page.goto("https://boardgamegeek.com/", {
-    waitUntil: "networkidle2",
+    waitUntil: "domcontentloaded",
     timeout: 120_000,
   });
-  await new Promise((r) => setTimeout(r, 2500));
+
+  const terminal = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+  try {
+    await terminal.question(
+      "If BGG shows a verification challenge, complete it in the browser. When the normal homepage is visible, press Enter to continue..."
+    );
+  } finally {
+    terminal.close();
+  }
+
   return page;
 }
 
 /**
  * Advanced search: page 1 via geeksearch.php; page 2+ via /search/boardgame/page/N with the same query string.
- * Uses full navigation (not fetch) + stealth; BGG may return JSON or HTML.
+ * Uses full-page navigation; BGG may return JSON or HTML.
  *
  * @param {import('puppeteer').Page} page
  * @param {number} pageNum
  */
 async function fetchAdvancedSearchPage(page, pageNum) {
   const url = advancedSearchUrl(pageNum);
-  await page.setExtraHTTPHeaders({
-    "Accept-Language": "en-US,en;q=0.9",
-    Accept:
-      "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
-  });
-
   const response = await page.goto(url, {
     waitUntil: "domcontentloaded",
     timeout: 120_000,
@@ -75,7 +112,7 @@ async function fetchAdvancedSearchPage(page, pageNum) {
 
   if (status === 403 || text.includes("Just a moment")) {
     throw new Error(
-      "Cloudflare blocked the search. Use a visible browser: do not set PUPPETEER_HEADLESS=true (default is headed). Optionally set PUPPETEER_CHANNEL=chrome. Complete any challenge in the window."
+      "BGG denied the search request. Complete any verification in the attached Chrome window and retry later."
     );
   }
   if (status >= 400) {
@@ -108,9 +145,8 @@ const mongoClient = new MongoClient(process.env.MONGODB_URI);
 await mongoClient.connect();
 const db = mongoClient.db("bgg");
 const gamesCollection = db.collection("games");
-const gameIds2025 = db.collection("2026games");
+const gameIdsCollection = db.collection(`${SCRAPE_YEAR}games`);
 const metaCollection = db.collection("meta");
-const SCRAPE_META_ID = "2026-games-scrape";
 
 const fetchGameDetailsWithDelay = async (ids) => {
   try {
@@ -148,10 +184,10 @@ const fetchGameDetailsWithDelay = async (ids) => {
 const getGamesData = async (previousLastRunCompletedAt) => {
   const now = () => new Date();
   try {
-    // Fetch game IDs from the 2026games collection
-    const games2026 = await gameIds2025.find().toArray();
+    // Fetch game IDs from the 2027 game collection
+    const scrapedGames = await gameIdsCollection.find().toArray();
     const discoveryById = new Map(
-      games2026.map((g) => {
+      scrapedGames.map((g) => {
         const id = parseInt(g.id, 10);
         const raw = g.bggDiscoveredAt;
         const discovered =
@@ -160,7 +196,7 @@ const getGamesData = async (previousLastRunCompletedAt) => {
       })
     );
     // Ensure game IDs are integers for consistent comparison
-    const gameIds = games2026.map((game) => parseInt(game.id, 10));
+    const gameIds = scrapedGames.map((game) => parseInt(game.id, 10));
 
     // Check MongoDB for existing game IDs
     const existingGames = await gamesCollection
@@ -254,7 +290,7 @@ const getGamesData = async (previousLastRunCompletedAt) => {
       ? await gamesCollection
           .find({
             firstIndexedAt: { $gt: previousLastRunCompletedAt },
-            yearPublished: "2026",
+            yearPublished: String(SCRAPE_YEAR),
           })
           .project({
             id: 1,
@@ -321,28 +357,69 @@ const scrapeBgg = async () => {
   }
 
   let browser;
+  let chromeProcess;
+  let launchedChrome = false;
   /** @type {import('puppeteer').Page | undefined} */
   let searchPage;
   try {
-    /** Headless is often blocked by Cloudflare; default is a visible window. Set PUPPETEER_HEADLESS=true to hide it. */
-    const headless = process.env.PUPPETEER_HEADLESS === "true";
-    const useSystemChrome = process.env.PUPPETEER_CHANNEL === "chrome";
+    const chromeProfileDir =
+      process.env.BGG_CHROME_PROFILE_DIR ||
+      join(
+        process.env.LOCALAPPDATA || join(homedir(), ".local", "share"),
+        "bgg-scraper-chrome"
+      );
     console.log(
-      `Launching browser for BGG advanced search (headless=${headless}; PUPPETEER_CHANNEL=chrome=${useSystemChrome}).`
+      `Launching installed Chrome with scraper profile at ${chromeProfileDir}.`
     );
-    const launchOpts = {
-      headless,
-      args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-blink-features=AutomationControlled",
-      ],
-    };
-    if (useSystemChrome) {
-      launchOpts.channel = "chrome";
+    try {
+      const { hostname, port, protocol } = new URL(CHROME_DEBUG_URL);
+      if (
+        protocol !== "http:" ||
+        !["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname)
+      ) {
+        throw new Error(
+          "PUPPETEER_CDP_URL must be a local HTTP URL, such as http://127.0.0.1:9222."
+        );
+      }
+
+      try {
+        await axios.get(`${CHROME_DEBUG_URL}/json/version`, { timeout: 500 });
+        console.log(`Attaching to Chrome at ${CHROME_DEBUG_URL}.`);
+      } catch (error) {
+        if (error.code !== "ECONNREFUSED" && error.code !== "ECONNABORTED") {
+          throw error;
+        }
+
+        const chromeExecutable = await puppeteer.executablePath("chrome");
+        console.log(
+          `Starting Chrome with remote debugging on port ${port || 80}.`
+        );
+        chromeProcess = spawn(
+          chromeExecutable,
+          [
+            `--remote-debugging-port=${port || 80}`,
+            `--user-data-dir=${chromeProfileDir}`,
+            "--no-first-run",
+            "--no-default-browser-check",
+          ],
+          { stdio: "ignore" }
+        );
+        await new Promise((resolve, reject) => {
+          chromeProcess.once("spawn", resolve);
+          chromeProcess.once("error", reject);
+        });
+        launchedChrome = true;
+        await waitForChromeDebugEndpoint(CHROME_DEBUG_URL, chromeProcess);
+      }
+
+      browser = await puppeteer.connect({ browserURL: CHROME_DEBUG_URL });
+    } catch (error) {
+      throw new Error(
+        "Could not start or connect to Chrome. Close other Chrome sessions using the scraper profile and check the remote-debugging port.",
+        { cause: error }
+      );
     }
-    browser = await puppeteer.launch(launchOpts);
+
     searchPage = await createBggSearchSession(browser);
 
     let page = 1;
@@ -359,7 +436,7 @@ const scrapeBgg = async () => {
 
       // Check MongoDB for existing game IDs
 
-      const existingGameIds = await gameIds2025
+      const existingGameIds = await gameIdsCollection
         .find()
         .toArray()
         .then((games) => games.map((game) => game.id));
@@ -369,7 +446,7 @@ const scrapeBgg = async () => {
       if (newGameIds.length > 0) {
         const discoveredAt = new Date();
         console.log(`Saving ${newGameIds.length} new game IDs to MongoDB`);
-        await gameIds2025.insertMany(
+        await gameIdsCollection.insertMany(
           newGameIds.map((id) => ({ id, bggDiscoveredAt: discoveredAt }))
         );
       }
@@ -384,12 +461,19 @@ const scrapeBgg = async () => {
     await getGamesData(previousLastRunCompletedAt);
   } catch (error) {
     console.error("Error scraping BGG:", error);
+    process.exitCode = 1;
   } finally {
     if (searchPage) {
       await searchPage.close().catch(() => {});
     }
     if (browser) {
-      await browser.close().catch(() => {});
+      if (launchedChrome) {
+        await browser.close().catch(() => {});
+      } else {
+        browser.disconnect();
+      }
+    } else if (chromeProcess && !chromeProcess.killed) {
+      chromeProcess.kill();
     }
     await mongoClient.close();
   }

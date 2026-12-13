@@ -74,9 +74,9 @@ Serves remote images through the server to avoid browser-side CORS failures and 
 
 This is used by the front ends when rendering thumbnails and media.
 
-### GET /api/games/2026
+### GET /api/games/2027
 
-Returns newly indexed game data from MongoDB and supports filtered discovery views for recent additions.
+Returns newly indexed 2027 game data from MongoDB and supports filtered discovery views for recent additions. The `/api/games/2026` endpoint remains available for existing clients.
 
 This powers the discovery workflow in bgg-app.
 
@@ -87,7 +87,24 @@ The `scripts/` directory contains operational tools for game discovery, data-qua
 ### Ingestion and data enrichment
 
 - `node scripts/recent.js` scrapes BGG's recent-additions pages and inserts newly seen game IDs with their `dateAdded` into `bgg.recentgames`. Requires `MONGODB_URI`; it makes external requests and writes records.
-- `node scripts/scrape.js` runs the 2026 game-discovery scrape. It uses a browser to search BGG, adds unseen IDs to `bgg.2026games`, fetches game details, upserts records in `bgg.games`, and updates `bgg.meta` run metadata. Requires `MONGODB_URI` and `BGG_API_KEY`. `PUPPETEER_HEADLESS=true` requests headless mode; `PUPPETEER_CHANNEL=chrome` selects an installed Chrome browser.
+- `node scripts/scrape.js` runs the 2027 game-discovery scrape. It attaches to an already-running local Chrome through the DevTools Protocol, opens BGG in a tab, and lets you complete any site verification manually before continuing. It adds unseen IDs to `bgg.2027games`, fetches game details, upserts records in `bgg.games`, and updates `bgg.meta` run metadata. Requires `MONGODB_URI` and `BGG_API_KEY`.
+
+  On Windows, start Chrome with a dedicated profile and remote debugging enabled (adjust the executable path if Chrome is installed elsewhere):
+
+  ```powershell
+  & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" `
+    --remote-debugging-port=9222 `
+    --user-data-dir="$env:LOCALAPPDATA\bgg-scraper-chrome"
+  ```
+
+  In a second terminal, run the scraper from the backend directory:
+
+  ```powershell
+  $env:PUPPETEER_CDP_URL = "http://127.0.0.1:9222"
+  node scripts/scrape.js
+  ```
+
+  The scraper defaults to `http://127.0.0.1:9222`. It disconnects from Chrome when finished but leaves the browser open.
 - `node scripts/backfill-missing-thumbnails.js [--dry-run] [--limit=N]` finds games with missing or placeholder thumbnails and fetches replacement images from BGG. Requires `MONGODB_URI` and `BGG_API_KEY`. Use `--dry-run` to inspect without updating records and `--limit=N` to cap processing. The package alias is `npm run backfill-thumbnails -- --dry-run --limit=50`.
 
 ### ID migration and duplicate cleanup

@@ -4,9 +4,10 @@ import test from "node:test";
 import { createApp } from "../src/app.js";
 
 test("createApp serves games without starting MongoDB or listening itself", async () => {
+  let requestedYear;
   const gamesCollection = {
     find(filter) {
-      assert.deepEqual(filter, { yearPublished: "2026" });
+      assert.deepEqual(filter, { yearPublished: requestedYear });
       return {
         sort(sort) {
           assert.deepEqual(sort, { id: -1 });
@@ -32,11 +33,22 @@ test("createApp serves games without starting MongoDB or listening itself", asyn
   await once(server, "listening");
 
   try {
-    const response = await fetch(
+    requestedYear = "2026";
+    const response2026 = await fetch(
       `http://127.0.0.1:${server.address().port}/api/games/2026`,
     );
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {
+    assert.equal(response2026.status, 200);
+    assert.deepEqual(await response2026.json(), {
+      games: [],
+      sinceLastRun: false,
+    });
+
+    requestedYear = "2027";
+    const response2027 = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/games/2027`,
+    );
+    assert.equal(response2027.status, 200);
+    assert.deepEqual(await response2027.json(), {
       games: [],
       sinceLastRun: false,
     });
